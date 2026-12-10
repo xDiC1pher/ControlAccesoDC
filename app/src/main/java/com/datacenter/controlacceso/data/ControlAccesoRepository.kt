@@ -240,7 +240,7 @@ class ControlAccesoRepository {
     }
 
     /* Crea una solicitud de acceso remoto */
-    suspend fun crearSolicitudAcceso(usuario: Usuario): Result<String> {
+    suspend fun crearSolicitudAcceso(usuario: Usuario, hayConexion: Boolean = true): Result<String> {
         return try {
             val docRef = db.collection("solicitudes_acceso").document()
             val solicitud = SolicitudAcceso(
@@ -251,7 +251,11 @@ class ControlAccesoRepository {
                 estado = "PENDIENTE",
                 fechaHora = System.currentTimeMillis()
             )
-            docRef.set(solicitud).await()
+            if (hayConexion) {
+                docRef.set(solicitud).await()
+            } else {
+                docRef.set(solicitud)
+            }
             Result.success(docRef.id)
         } catch (e: Exception) {
             Result.failure(e)

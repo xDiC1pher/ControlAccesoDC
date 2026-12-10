@@ -47,6 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +69,7 @@ import com.datacenter.controlacceso.data.SolicitudAcceso
 import com.datacenter.controlacceso.data.Usuario
 import com.datacenter.controlacceso.security.SeguridadUtils
 import com.datacenter.controlacceso.ui.componentes.TecladoPinDialog
+import com.datacenter.controlacceso.util.MonitorRed
 import kotlinx.coroutines.launch
 
 /* Maquina de estados estricta para el flujo del PIN */
@@ -88,6 +90,7 @@ fun PantallaTecnico(
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val estaConectado by MonitorRed.observarConexionRed(context).collectAsState(initial = true)
     
     var estadoPuerta by remember { mutableStateOf(EstadoPuerta()) }
     var ultimaSolicitud by remember { mutableStateOf<SolicitudAcceso?>(null) }
@@ -225,7 +228,10 @@ fun PantallaTecnico(
                         modoPin = ModoPin.OCULTO
                         mensajeErrorPin = null
                         coroutineScope.launch {
-                            repo.crearSolicitudAcceso(usuario)
+                            repo.crearSolicitudAcceso(usuario, estaConectado)
+                            if (!estaConectado) {
+                                snackbarHostState.showSnackbar("Sin conexion. Solicitud en cola: se enviara apenas se recupere la red.")
+                            }
                         }
                     } else {
                         mensajeErrorPin = "PIN incorrecto. Intente nuevamente."
@@ -292,6 +298,34 @@ fun PantallaTecnico(
                 .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            if (!estaConectado) {
+                Surface(
+                    color = Color(0xFFF59E0B),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Warning,
+                            contentDescription = null,
+                            tint = Color.Black,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Sin conexion a internet. Su solicitud se enviara automaticamente al recuperar la red.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.Black,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
@@ -406,8 +440,10 @@ fun PantallaTecnico(
                                     strokeWidth = 3.dp
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
-                                Text("ESPERANDO", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                Text("GUARDIA", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                val textoL1 = if (!estaConectado) "EN COLA" else "ESPERANDO"
+                                val textoL2 = if (!estaConectado) "(SIN RED)" else "GUARDIA"
+                                Text(textoL1, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text(textoL2, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             } else {
                                 Icon(
                                     imageVector = if (estadoPuerta.enPanico) Icons.Filled.Warning else Icons.Filled.Wifi,
