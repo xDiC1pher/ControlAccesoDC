@@ -1,6 +1,5 @@
 package com.datacenter.controlacceso.ui.theme
 
-import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -11,33 +10,33 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 
+/* Tema corporativo oscuro para el Centro de Datos */
 private val DarkColorScheme = darkColorScheme(
-    primary = Purple80,
-    secondary = PurpleGrey80,
-    tertiary = Pink80
+    primary = CianOperativo,
+    secondary = CianOperativo,
+    tertiary = VerdeSeguro,
+    background = FondoOscuro,
+    surface = SuperficieTarjeta,
+    surfaceVariant = SuperficieVariante,
+    onPrimary = FondoOscuro,
+    onSecondary = FondoOscuro,
+    onBackground = TextoClaro,
+    onSurface = TextoClaro,
+    onSurfaceVariant = TextoClaro,
+    error = RojoLockdown
 )
 
+/* El tema claro se mantiene de forma transitoria aunque se forzara DarkMode */
 private val LightColorScheme = lightColorScheme(
     primary = Purple40,
     secondary = PurpleGrey40,
     tertiary = Pink40
-
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
-    onPrimary = Color.White,
-    onSecondary = Color.White,
-    onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
 )
 
 @Composable
 fun ControlAccesoDCTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    // Dynamic color is available on Android 12+
-    dynamicColor: Boolean = true,
+    darkTheme: Boolean = true, /* Forzado oscuro corporativo por defecto */
+    dynamicColor: Boolean = false, /* Desactivado por defecto (identidad estricta) */
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {
@@ -45,7 +44,6 @@ fun ControlAccesoDCTheme(
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-
         darkTheme -> DarkColorScheme
         else -> LightColorScheme
     }

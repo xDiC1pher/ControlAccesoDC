@@ -152,6 +152,8 @@ private fun AplicacionControlAcceso() {
                         usuario = usuarioActual!!,
                         repo = repo,
                         controladorPuerta = controladorPuerta,
+                        permisoBtOtorgado = permisoBtOtorgado,
+                        onSolicitarPermisoBt = solicitarPermisoBt,
                         onCerrarSesion = cerrarSesion
                     )
                 }
@@ -160,9 +162,6 @@ private fun AplicacionControlAcceso() {
                         usuario = usuarioActual!!,
                         repo = repo,
                         controladorPuerta = controladorPuerta,
-                        almacenamiento = almacenamiento,
-                        permisoBtOtorgado = permisoBtOtorgado,
-                        onSolicitarPermisoBt = solicitarPermisoBt,
                         onCerrarSesion = cerrarSesion
                     )
                 }

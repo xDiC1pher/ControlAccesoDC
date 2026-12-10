@@ -4,22 +4,46 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import androidx.core.content.ContextCompat
-import com.datacenter.controlacceso.data.EstadoPuerta
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.UUID
 
-/* Controlador desacoplado de la puerta IoT; simula el enlace HC-06 hasta la integracion fisica */
+/* Entidad que representa un nodo Bluetooth emparejado */
+data class DispositivoBluetooth(
+    val nombre: String,
+    val direccionMac: String
+)
+
+/* Controlador desacoplado de la puerta IoT con soporte para comunicacion RFCOMM real y simulacion */
 class ControladorPuerta {
 
     companion object {
-        const val NODO_OBJETIVO = "DC-PUERTA-01 (HC-06)"
         const val TIEMPO_APERTURA_MS = 5000L
+        private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     }
 
-    private val handler = Handler(Looper.getMainLooper())
-    private var tareaAutocierre: Runnable? = null
+    private val _modoSimulacion = MutableStateFlow(true)
+    val modoSimulacion: StateFlow<Boolean> = _modoSimulacion
 
+    private val _dispositivoSeleccionado = MutableStateFlow<DispositivoBluetooth?>(null)
+    val dispositivoSeleccionado: StateFlow<DispositivoBluetooth?> = _dispositivoSeleccionado
+
+    /* Alterna el modo de operacion entre simulado y fisico */
+    fun alternarModoSimulacion(activo: Boolean) {
+        _modoSimulacion.value = activo
+    }
+
+    /* Asigna el dispositivo destino para la conexion Bluetooth */
+    fun seleccionarDispositivo(dispositivo: DispositivoBluetooth?) {
+        _dispositivoSeleccionado.value = dispositivo
+    }
+
+    /* Verifica si la aplicacion tiene los permisos requeridos para Bluetooth */
     fun tienePermisoBluetooth(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             ContextCompat.checkSelfPermission(
@@ -34,70 +58,105 @@ class ControladorPuerta {
         }
     }
 
-    /* Simula envio One-Tap, cierre inmediato del socket y retorno Fail-Secure a 0 grados */
-    fun ejecutarAperturaOneTap(
-        nombreTecnico: String,
-        onEstadoCambio: (EstadoPuerta) -> Unit,
-        onMensaje: (String) -> Unit
-    ) {
-        tareaAutocierre?.let { handler.removeCallbacks(it) }
+    /* Obtiene dispositivos emparejados priorizando modulos HC-06 o DC-PUERTA */
+    fun obtenerDispositivosEmparejados(context: Context): List<DispositivoBluetooth> {
+        if (!tienePermisoBluetooth(context)) return emptyList()
+        val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
+        val adapter = bluetoothManager?.adapter ?: return emptyList()
+        if (!adapter.isEnabled) return emptyList()
 
-        val estadoAbierto = EstadoPuerta(
-            bloqueada = false,
-            enPanico = false,
-            ultimoEvento = "Puerta abierta por $nombreTecnico via $NODO_OBJETIVO",
-            ultimaActualizacion = System.currentTimeMillis()
-        )
-        onEstadoCambio(estadoAbierto)
-        onMensaje("Enlace cerrado tras transaccion. Autocierre Fail-Secure en 5 s.")
-
-        val autocierre = Runnable {
-            val estadoCerrado = EstadoPuerta(
-                bloqueada = true,
-                enPanico = false,
-                ultimoEvento = "Autocierre autonomo completado (0 grados - Fail-Secure)",
-                ultimaActualizacion = System.currentTimeMillis()
-            )
-            onEstadoCambio(estadoCerrado)
+        return try {
+            val emparejados = adapter.bondedDevices ?: emptySet()
+            emparejados.map {
+                DispositivoBluetooth(it.name ?: "Desconocido", it.address)
+            }.sortedByDescending {
+                it.nombre.contains("HC-06", ignoreCase = true) || it.nombre.contains("DC-PUERTA", ignoreCase = true)
+            }
+        } catch (e: SecurityException) {
+            emptyList()
         }
-        tareaAutocierre = autocierre
-        handler.postDelayed(autocierre, TIEMPO_APERTURA_MS)
     }
 
-    /* Simula la transferencia del hash SHA-256 y Salt del PIN hacia la EEPROM del Arduino */
-    fun sincronizarPinEeprom(pinHash: String): String {
-        val prefijo = pinHash.take(10)
-        return "Hash SHA-256 ($prefijo...) sincronizado con EEPROM en $NODO_OBJETIVO."
+    /* Envia un comando por RFCOMM al dispositivo de forma segura usando IO Dispatcher */
+    private suspend fun enviarComandoBluetoothReal(context: Context, direccionMac: String, comando: Char): Result<String> = withContext(Dispatchers.IO) {
+        if (!tienePermisoBluetooth(context)) {
+            return@withContext Result.failure(SecurityException("Permiso de Bluetooth no concedido."))
+        }
+
+        val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
+        val adapter = bluetoothManager?.adapter
+            ?: return@withContext Result.failure(Exception("Bluetooth no disponible en este dispositivo."))
+
+        if (!adapter.isEnabled) {
+            return@withContext Result.failure(Exception("El Bluetooth esta apagado."))
+        }
+
+        var socket: android.bluetooth.BluetoothSocket? = null
+        try {
+            val device = adapter.getRemoteDevice(direccionMac)
+            socket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+            socket.connect()
+            socket.outputStream.write(comando.code)
+            socket.outputStream.flush()
+            delay(150)
+            Result.success("Comando '$comando' enviado exitosamente.")
+        } catch (e: SecurityException) {
+            Result.failure(Exception("Error de seguridad: ${e.localizedMessage}"))
+        } catch (e: IOException) {
+            Result.failure(Exception("Error de conexion fisica con el modulo. Revise si esta encendido y en rango."))
+        } catch (e: Exception) {
+            Result.failure(Exception("Error inesperado al enviar comando: ${e.localizedMessage}"))
+        } finally {
+            try {
+                socket?.close()
+            } catch (e: IOException) {
+                /* Ignoramos errores durante el cierre del socket */
+            }
+        }
     }
 
-    /* Activa bloqueo de emergencia inmediato y cancela cualquier apertura en curso */
-    fun activarPanicoLockdown(
-        origen: String,
-        onEstadoCambio: (EstadoPuerta) -> Unit
-    ) {
-        tareaAutocierre?.let { handler.removeCallbacks(it) }
-        onEstadoCambio(
-            EstadoPuerta(
-                bloqueada = true,
-                enPanico = true,
-                ultimoEvento = "LOCKDOWN activo por $origen (servomotor bloqueado a 0 grados)",
-                ultimaActualizacion = System.currentTimeMillis()
-            )
-        )
+    /* Envia comando de apertura */
+    suspend fun enviarComandoAbrir(context: Context): Result<String> {
+        if (_modoSimulacion.value) {
+            delay(500)
+            return Result.success("Simulacion: Apertura enviada. Autocierre Fail-Secure en ${TIEMPO_APERTURA_MS / 1000}s.")
+        }
+        val mac = _dispositivoSeleccionado.value?.direccionMac
+            ?: return Result.failure(Exception("No hay dispositivo Bluetooth seleccionado."))
+        return enviarComandoBluetoothReal(context, mac, 'A')
     }
 
-    /* Desarma la alerta de panico manteniendo la puerta cerrada bajo politica Fail-Secure */
-    fun desarmarPanico(
-        autorizadoPor: String,
-        onEstadoCambio: (EstadoPuerta) -> Unit
-    ) {
-        onEstadoCambio(
-            EstadoPuerta(
-                bloqueada = true,
-                enPanico = false,
-                ultimoEvento = "Alarma desarmada por $autorizadoPor (puerta en reposo seguro)",
-                ultimaActualizacion = System.currentTimeMillis()
-            )
-        )
+    /* Envia comando de bloqueo total de emergencia */
+    suspend fun enviarComandoLockdown(context: Context): Result<String> {
+        if (_modoSimulacion.value) {
+            delay(200)
+            return Result.success("Simulacion: Lockdown de emergencia activado.")
+        }
+        val mac = _dispositivoSeleccionado.value?.direccionMac
+            ?: return Result.failure(Exception("No hay dispositivo Bluetooth seleccionado."))
+        return enviarComandoBluetoothReal(context, mac, 'L')
     }
+
+    /* Envia comando para desarmar el estado de panico */
+    suspend fun enviarComandoDesarmar(context: Context): Result<String> {
+        if (_modoSimulacion.value) {
+            delay(200)
+            return Result.success("Simulacion: Panico desarmado. Puerta reposa cerrada.")
+        }
+        val mac = _dispositivoSeleccionado.value?.direccionMac
+            ?: return Result.failure(Exception("No hay dispositivo Bluetooth seleccionado."))
+        return enviarComandoBluetoothReal(context, mac, 'D')
+    }
+
+    /* Envia un paquete de prueba de conexion (Ping) */
+    suspend fun probarConexionPing(context: Context): Result<String> {
+        if (_modoSimulacion.value) {
+            delay(150)
+            return Result.success("Simulacion: Enlace PING verificado correctamente.")
+        }
+        val mac = _dispositivoSeleccionado.value?.direccionMac
+            ?: return Result.failure(Exception("No hay dispositivo Bluetooth seleccionado."))
+        return enviarComandoBluetoothReal(context, mac, 'P')
+    }
+
 }

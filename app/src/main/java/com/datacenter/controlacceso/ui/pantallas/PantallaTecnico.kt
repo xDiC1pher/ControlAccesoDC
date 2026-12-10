@@ -1,6 +1,11 @@
 package com.datacenter.controlacceso.ui.pantallas
 
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -8,336 +13,421 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.datacenter.controlacceso.bluetooth.ControladorPuerta
 import com.datacenter.controlacceso.data.ControlAccesoRepository
 import com.datacenter.controlacceso.data.EstadoPuerta
-import com.datacenter.controlacceso.data.LogAcceso
+import com.datacenter.controlacceso.data.SolicitudAcceso
 import com.datacenter.controlacceso.data.Usuario
-import com.datacenter.controlacceso.security.AlmacenamientoSeguro
 import com.datacenter.controlacceso.security.SeguridadUtils
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import com.datacenter.controlacceso.ui.componentes.TecladoPinDialog
+import kotlinx.coroutines.launch
 
-/* Panel del tecnico autorizado: apertura One-Tap, panico, PIN y trazabilidad propia */
+/* Maquina de estados estricta para el flujo del PIN */
+enum class ModoPin {
+    OCULTO,
+    CONFIGURAR_NUEVO,
+    CONFIRMAR_ACCESO
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PantallaTecnico(
     usuario: Usuario,
     repo: ControlAccesoRepository,
     controladorPuerta: ControladorPuerta,
-    almacenamiento: AlmacenamientoSeguro,
-    permisoBtOtorgado: Boolean,
-    onSolicitarPermisoBt: () -> Unit,
     onCerrarSesion: () -> Unit
 ) {
+    val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    
     var estadoPuerta by remember { mutableStateOf(EstadoPuerta()) }
-    var misLogs by remember { mutableStateOf<List<LogAcceso>>(emptyList()) }
-    var pinNuevo by remember { mutableStateOf("") }
-    var mensajeOperacion by remember { mutableStateOf("") }
-    var mensajePin by remember { mutableStateOf("") }
+    var ultimaSolicitud by remember { mutableStateOf<SolicitudAcceso?>(null) }
+    
+    var modoPin by remember { mutableStateOf(ModoPin.OCULTO) }
+    var mensajeErrorPin by remember { mutableStateOf<String?>(null) }
 
-    /* Escucha en tiempo real el estado de la puerta y los registros del tecnico */
-    DisposableEffect(usuario.uid) {
-        val regPuerta = repo.observarEstadoPuerta { estadoPuerta = it }
-        val regLogs = repo.observarLogsPropios(usuario.uid) { misLogs = it }
+    var mostrarReautenticacion by remember { mutableStateOf(false) }
+    var claveReautenticacion by remember { mutableStateOf("") }
+    var cargandoReautenticacion by remember { mutableStateOf(false) }
+    var mensajeErrorReautenticacion by remember { mutableStateOf<String?>(null) }
+
+    androidx.compose.runtime.DisposableEffect(usuario.uid) {
+        val listenerPuerta = repo.observarEstadoPuerta { estado ->
+            estadoPuerta = estado
+        }
+        val listenerSolicitud = repo.observarUltimaSolicitudTecnico(usuario.uid) { solicitud ->
+            ultimaSolicitud = solicitud
+        }
         onDispose {
-            regPuerta.remove()
-            regLogs.remove()
+            listenerPuerta.remove()
+            listenerSolicitud.remove()
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(
-                    text = usuario.nombre,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Rol: Tecnico Autorizado",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            OutlinedButton(onClick = onCerrarSesion) {
-                Text("Cerrar sesion")
-            }
-        }
-
-        /* Estado del permiso Bluetooth requerido para el enlace HC-06 */
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Permiso Bluetooth (HC-06)",
-                        fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.bodyMedium
+    if (mostrarReautenticacion) {
+        AlertDialog(
+            onDismissRequest = {
+                mostrarReautenticacion = false
+                claveReautenticacion = ""
+                mensajeErrorReautenticacion = null
+            },
+            title = { Text("Restablecer PIN de Acceso") },
+            text = {
+                Column {
+                    Text("Ingrese la contrasena de su cuenta para continuar.")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = claveReautenticacion,
+                        onValueChange = { claveReautenticacion = it },
+                        label = { Text("Contrasena") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    Text(
-                        text = if (permisoBtOtorgado) {
-                            "Concedido - Nodo filtrado: ${ControladorPuerta.NODO_OBJETIVO}"
-                        } else {
-                            "Pendiente - Se requiere permiso para operar la cerradura"
-                        },
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                if (!permisoBtOtorgado) {
-                    Button(onClick = onSolicitarPermisoBt) {
-                        Text("Permitir")
-                    }
-                }
-            }
-        }
-
-        /* Estado actual de la puerta y controles fisicos simulados */
-        val colorTarjeta = when {
-            estadoPuerta.enPanico -> MaterialTheme.colorScheme.errorContainer
-            !estadoPuerta.bloqueada -> MaterialTheme.colorScheme.primaryContainer
-            else -> MaterialTheme.colorScheme.surfaceVariant
-        }
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = colorTarjeta)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val tituloEstado = when {
-                    estadoPuerta.enPanico -> "LOCKDOWN ACTIVO (PANICO)"
-                    estadoPuerta.bloqueada -> "PUERTA BLOQUEADA (FAIL-SECURE)"
-                    else -> "PUERTA ABIERTA"
-                }
-                Text(
-                    text = tituloEstado,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = estadoPuerta.ultimoEvento,
-                    style = MaterialTheme.typography.bodySmall
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Button(
-                    onClick = {
-                        if (!permisoBtOtorgado) {
-                            onSolicitarPermisoBt()
-                            mensajeOperacion = "Autorice el permiso Bluetooth antes de abrir."
-                            return@Button
-                        }
-                        controladorPuerta.ejecutarAperturaOneTap(
-                            nombreTecnico = usuario.nombre,
-                            onEstadoCambio = { nuevoEstado ->
-                                repo.actualizarEstadoPuerta(nuevoEstado)
-                            },
-                            onMensaje = { aviso ->
-                                mensajeOperacion = aviso
-                            }
-                        )
-                        repo.registrarLog(
-                            usuario = usuario,
-                            metodo = "Bluetooth One-Tap",
-                            resultado = "AUTORIZADO",
-                            detalle = "Apertura ejecutada en ${ControladorPuerta.NODO_OBJETIVO}"
-                        )
-                    },
-                    enabled = !estadoPuerta.enPanico,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Abrir Puerta (One-Tap)")
-                }
-
-                Button(
-                    onClick = {
-                        controladorPuerta.activarPanicoLockdown(
-                            origen = usuario.nombre,
-                            onEstadoCambio = { nuevoEstado ->
-                                repo.actualizarEstadoPuerta(nuevoEstado)
-                            }
-                        )
-                        repo.registrarLog(
-                            usuario = usuario,
-                            metodo = "Boton Panico",
-                            resultado = "ALERTA",
-                            detalle = "Lockdown activado manualmente desde app tecnica"
-                        )
-                        mensajeOperacion = "Lockdown activado. Solo un guardia puede desarmar."
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Activar Panico (Lockdown)")
-                }
-
-                if (mensajeOperacion.isNotEmpty()) {
-                    Text(
-                        text = mensajeOperacion,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-        }
-
-        /* Configuracion de PIN complejo de 8 caracteres para contingencia offline */
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "PIN Personal de Contingencia (Teclado 4x4)",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Exactamente 8 caracteres usando 0-9 y A-D. Se guarda con SHA-256 + Salt.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                OutlinedTextField(
-                    value = pinNuevo,
-                    onValueChange = { if (it.length <= 8) pinNuevo = it.uppercase() },
-                    label = { Text("Nuevo PIN (ej. 48A2C91D)") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Button(
-                    onClick = {
-                        if (!SeguridadUtils.validarPinAcceso(pinNuevo)) {
-                            mensajePin = "PIN invalido: debe tener 8 caracteres (solo 0-9 y A-D)."
-                            return@Button
-                        }
-                        val salt = SeguridadUtils.generarSalt()
-                        val hash = SeguridadUtils.generarHashSha256(pinNuevo, salt)
-
-                        repo.actualizarPinUsuario(
-                            uid = usuario.uid,
-                            pinHash = hash,
-                            pinSalt = salt,
-                            onExito = {
-                                almacenamiento.guardarPinLocal(hash, salt)
-                                val avisoEeprom = controladorPuerta.sincronizarPinEeprom(hash)
-                                repo.registrarLog(
-                                    usuario = usuario,
-                                    metodo = "Sincronizacion PIN",
-                                    resultado = "EXITO",
-                                    detalle = "PIN actualizado y respaldado con SHA-256 + Salt"
-                                )
-                                mensajePin = avisoEeprom
-                                pinNuevo = ""
-                            },
-                            onError = { error ->
-                                mensajePin = error
-                            }
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Guardar y Sincronizar PIN")
-                }
-
-                if (mensajePin.isNotEmpty()) {
-                    Text(
-                        text = mensajePin,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-        }
-
-        /* Historial reciente de eventos propios */
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Mis registros recientes (${misLogs.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                if (misLogs.isEmpty()) {
-                    Text(
-                        text = "Sin eventos registrados.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                } else {
-                    misLogs.take(5).forEach { log ->
-                        HorizontalDivider()
+                    if (mensajeErrorReautenticacion != null) {
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "${log.metodo} - ${log.resultado}",
-                            fontWeight = FontWeight.SemiBold,
+                            text = mensajeErrorReautenticacion!!,
+                            color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall
                         )
-                        Text(
-                            text = "${formatearFecha(log.fechaHora)} | SHA-256: ${log.hashIntegridad.take(12)}...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        cargandoReautenticacion = true
+                        mensajeErrorReautenticacion = null
+                        coroutineScope.launch {
+                            val resultado = repo.reautenticarUsuario(claveReautenticacion)
+                            cargandoReautenticacion = false
+                            if (resultado.isSuccess) {
+                                mostrarReautenticacion = false
+                                claveReautenticacion = ""
+                                mensajeErrorPin = null
+                                modoPin = ModoPin.CONFIGURAR_NUEVO
+                            } else {
+                                mensajeErrorReautenticacion = resultado.exceptionOrNull()?.message ?: "Contrasena incorrecta"
+                            }
+                        }
+                    },
+                    enabled = !cargandoReautenticacion && claveReautenticacion.isNotBlank()
+                ) {
+                    if (cargandoReautenticacion) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("Continuar")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        mostrarReautenticacion = false
+                        claveReautenticacion = ""
+                        mensajeErrorReautenticacion = null
+                    },
+                    enabled = !cargandoReautenticacion
+                ) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    if (modoPin != ModoPin.OCULTO) {
+        val esConfiguracion = modoPin == ModoPin.CONFIGURAR_NUEVO
+        
+        TecladoPinDialog(
+            titulo = if (esConfiguracion) "Nuevo PIN de 6 digitos" else "Ingresar PIN",
+            subtitulo = if (esConfiguracion) "Defina su codigo personal de acceso" else "Confirme su identidad para solicitar acceso",
+            mensajeError = mensajeErrorPin,
+            onCancelar = { 
+                modoPin = ModoPin.OCULTO
+                mensajeErrorPin = null 
+            },
+            onConfirmar = { pinIngresado ->
+                if (esConfiguracion) {
+                    val saltNuevo = SeguridadUtils.generarSalt()
+                    val hashNuevo = SeguridadUtils.generarHashSha256(pinIngresado, saltNuevo)
+                    repo.actualizarPinUsuario(
+                        uid = usuario.uid,
+                        pinHash = hashNuevo,
+                        pinSalt = saltNuevo,
+                        onExito = { 
+                            modoPin = ModoPin.OCULTO
+                            mensajeErrorPin = null
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("PIN de 6 digitos actualizado")
+                            }
+                        },
+                        onError = { error -> 
+                            modoPin = ModoPin.OCULTO
+                            mensajeErrorPin = null
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar(error)
+                            }
+                        }
+                    )
+                } else {
+                    val esValido = SeguridadUtils.verificarPin(pinIngresado, usuario.pinHash, usuario.pinSalt)
+                    if (esValido) {
+                        modoPin = ModoPin.OCULTO
+                        mensajeErrorPin = null
+                        coroutineScope.launch {
+                            repo.crearSolicitudAcceso(usuario)
+                        }
+                    } else {
+                        mensajeErrorPin = "PIN incorrecto. Intente nuevamente."
                     }
                 }
             }
+        )
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(usuario.nombre, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text("Tecnico Autorizado", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { mostrarReautenticacion = true }) {
+                        Icon(Icons.Filled.Key, contentDescription = "Restablecer PIN")
+                    }
+                    IconButton(onClick = {
+                        repo.cerrarSesion()
+                        onCerrarSesion()
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Salir")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface
+                )
+            )
+        },
+        bottomBar = {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 8.dp
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        coroutineScope.launch {
+                            controladorPuerta.enviarComandoLockdown(context)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Icon(Icons.Filled.Warning, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                    Text("Activar Panico (Lockdown)")
+                }
+            }
+        }
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(paddingValues)
+                .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (estadoPuerta.enPanico) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surface
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = if (estadoPuerta.enPanico) Icons.Filled.Warning else if (estadoPuerta.bloqueada) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                        contentDescription = "Estado Puerta",
+                        modifier = Modifier.size(48.dp),
+                        tint = if (estadoPuerta.enPanico) MaterialTheme.colorScheme.error else if (estadoPuerta.bloqueada) MaterialTheme.colorScheme.primary else Color(0xFF10B981)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = if (estadoPuerta.enPanico) "LOCKDOWN ACTIVO" else if (estadoPuerta.bloqueada) "PUERTA BLOQUEADA" else "PUERTA ABIERTA",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (estadoPuerta.enPanico) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            if (ultimaSolicitud != null) {
+                Spacer(modifier = Modifier.height(16.dp))
+                val colorEstado = when (ultimaSolicitud!!.estado) {
+                    "PENDIENTE" -> Color(0xFFF59E0B)
+                    "APROBADA" -> Color(0xFF10B981)
+                    else -> MaterialTheme.colorScheme.error
+                }
+                val iconoEstado = when (ultimaSolicitud!!.estado) {
+                    "PENDIENTE" -> Icons.Filled.Warning
+                    "APROBADA" -> Icons.Filled.CheckCircle
+                    else -> Icons.Filled.Block
+                }
+                val textoEstado = when (ultimaSolicitud!!.estado) {
+                    "PENDIENTE" -> "Solicitud enviada. Esperando aprobacion del Guardia..."
+                    "APROBADA" -> "Acceso aprobado por ${ultimaSolicitud!!.respondidoPor}."
+                    else -> "Solicitud rechazada por ${ultimaSolicitud!!.respondidoPor}."
+                }
+                
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(iconoEstado, contentDescription = null, tint = colorEstado)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(ultimaSolicitud!!.estado, fontWeight = FontWeight.Bold, color = colorEstado)
+                            Text(textoEstado, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            val botonDeshabilitado = estadoPuerta.enPanico
+            val estaPendiente = ultimaSolicitud?.estado == "PENDIENTE"
+            
+            val colorBoton = when {
+                estadoPuerta.enPanico -> MaterialTheme.colorScheme.error
+                estaPendiente -> Color(0xFFF59E0B)
+                else -> MaterialTheme.colorScheme.primary
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(180.dp)
+                    .clip(CircleShape)
+                    .background(colorBoton.copy(alpha = 0.1f))
+                    .border(1.dp, colorBoton.copy(alpha = 0.3f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(150.dp)
+                        .clip(CircleShape)
+                        .background(colorBoton.copy(alpha = 0.2f))
+                        .border(1.dp, colorBoton.copy(alpha = 0.4f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(120.dp)
+                            .clip(CircleShape)
+                            .background(colorBoton)
+                            .clickable(enabled = !botonDeshabilitado && !estaPendiente) {
+                                if (usuario.pinHash.isBlank()) {
+                                    modoPin = ModoPin.CONFIGURAR_NUEVO
+                                } else {
+                                    mensajeErrorPin = null
+                                    modoPin = ModoPin.CONFIRMAR_ACCESO
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (estaPendiente) {
+                                CircularProgressIndicator(
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(32.dp),
+                                    strokeWidth = 3.dp
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text("ESPERANDO", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("GUARDIA", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            } else {
+                                Icon(
+                                    imageVector = if (estadoPuerta.enPanico) Icons.Filled.Warning else Icons.Filled.Wifi,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = if (estadoPuerta.enPanico) "LOCKDOWN" else "PEDIR ACCESO",
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
-}
-
-private fun formatearFecha(timestamp: Long): String {
-    if (timestamp == 0L) return "--"
-    val formato = SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault())
-    return formato.format(Date(timestamp))
 }

@@ -31,3 +31,14 @@ data class EstadoPuerta(
     val ultimoEvento: String = "Puerta bloqueada (Fail-Secure)",
     val ultimaActualizacion: Long = 0L
 )
+
+/* Solicitud de acceso en tiempo real (tecnico-guardia) */
+data class SolicitudAcceso(
+    val id: String = "",
+    val uidTecnico: String = "",
+    val nombreTecnico: String = "",
+    val correoTecnico: String = "",
+    val estado: String = "PENDIENTE",
+    val fechaHora: Long = 0L,
+    val respondidoPor: String = ""
+)

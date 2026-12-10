@@ -6,7 +6,7 @@ import java.security.SecureRandom
 /* Utilidades de validacion de credenciales y hashing SHA-256 */
 object SeguridadUtils {
 
-    private val patronPin = Regex("^[0-9A-D]{8}$")
+    private val patronPin = Regex("^[0-9]{6}$")
 
     fun validarContrasenaRobusta(clave: String): String? {
         if (clave.length < 8) return "Debe tener al menos 8 caracteres."
@@ -31,6 +31,11 @@ object SeguridadUtils {
         val entrada = "$salt:$texto".toByteArray(Charsets.UTF_8)
         val digest = MessageDigest.getInstance("SHA-256").digest(entrada)
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    fun verificarPin(pinIngresado: String, hashGuardado: String, saltGuardado: String): Boolean {
+        val hashCalculado = generarHashSha256(pinIngresado, saltGuardado)
+        return hashCalculado == hashGuardado
     }
 
     /* Genera firma de integridad para detectar alteraciones en los logs */
