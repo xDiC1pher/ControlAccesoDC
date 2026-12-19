@@ -317,7 +317,7 @@ class ControlAccesoRepository {
 
             val metodo = "Solicitud Remota"
             val resultado = if (aprobada) "Acceso concedido" else "Acceso denegado"
-            val detalle = "Solicitud del tecnico \${solicitud.nombreTecnico} respondida por \${guardia.nombre}."
+            val detalle = "Solicitud del tecnico ${solicitud.nombreTecnico} respondida por ${guardia.nombre}."
             registrarLog(guardia, metodo, resultado, detalle)
 
             Result.success(Unit)
